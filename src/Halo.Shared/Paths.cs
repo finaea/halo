@@ -68,22 +68,38 @@ public static class Paths
         return fallback;
     }
 
-    private static bool TryPrepare(string dir, out string? error)
+    private const int ProbeAttempts = 3;
+    private const int ProbeRetryDelayMs = 50;
+
+    internal static bool TryPrepare(string dir, out string? error)
     {
-        try
+        // A name of its own per probe. The collector and the widgets start from their logon tasks
+        // at the same instant, and with one shared ".writetest" the loser opened the winner's file
+        // mid-delete (UnauthorizedAccessException) and fell back to %TEMP% — no config there, so
+        // the widgets drew every default (2026-11-04).
+        string probe = Path.Combine(dir, $".writetest-{Environment.ProcessId}-{Guid.NewGuid():N}");
+        for (int attempt = 1; ; attempt++)
         {
-            Directory.CreateDirectory(dir);
-            // CreateDirectory succeeding doesn't prove we may write (ACLs, read-only media).
-            string probe = Path.Combine(dir, ".writetest");
-            File.WriteAllText(probe, "");
-            File.Delete(probe);
-            error = null;
-            return true;
-        }
-        catch (Exception ex)
-        {
-            error = $"{ex.GetType().Name}: {ex.Message}";
-            return false;
+            try
+            {
+                Directory.CreateDirectory(dir);
+                // CreateDirectory succeeding doesn't prove we may write (ACLs, read-only media).
+                File.WriteAllText(probe, "");
+                File.Delete(probe);
+                error = null;
+                return true;
+            }
+            catch (Exception ex) when (attempt < ProbeAttempts && ex is IOException or UnauthorizedAccessException)
+            {
+                // Defender holding the fresh file reads as UnauthorizedAccessException, not
+                // IOException. The fallback costs the user their settings; a retry costs 50 ms.
+                Thread.Sleep(ProbeRetryDelayMs);
+            }
+            catch (Exception ex)
+            {
+                error = $"{ex.GetType().Name}: {ex.Message}";
+                return false;
+            }
         }
     }
 }
